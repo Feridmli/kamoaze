@@ -1,5 +1,5 @@
 /**
- * syncSeaportOrders.js — ApeChain On-Chain Seaport Sync (FINAL CHUNKED VERSION)
+ * syncSeaportOrders.js — ApeChain On-Chain Seaport Sync (ACTIVE ONLY)
  */
 
 import { ethers } from "ethers";
@@ -57,21 +57,14 @@ async function initProvider() {
 }
 
 /* -----------------------------------------------------------
-   SEAPORT ABI-lər
+   SEAPORT ABI-lər (OrderValidated only)
 ----------------------------------------------------------- */
 
 const seaportABI = [
-  "event OrderFulfilled(bytes32 indexed orderHash,address indexed offerer,address indexed fulfiller,bytes orderDetails)",
-  "event OrderCancelled(bytes32 indexed orderHash,address indexed offerer)"
+  "event OrderValidated(bytes32 indexed orderHash, address indexed offerer, address indexed zone)"
 ];
 
-const altABI = [
-  "event OrderFulfilled(bytes32 indexed orderHash,address indexed offerer,address indexed fulfiller,address recipient,address paymentToken,uint256 amount,uint256[] tokenIds)",
-  "event OrderCancelled(bytes32 indexed orderHash,address indexed offerer)"
-];
-
-let seaportContractPrimary;
-let seaportContractAlt;
+let seaportContract;
 
 /* -----------------------------------------------------------
    BACKEND POST
@@ -100,7 +93,7 @@ async function postOrderEvent(payload) {
    CHUNKED QUERY SYSTEM
 ----------------------------------------------------------- */
 
-const CHUNK = 5000;
+const CHUNK = 10000;
 
 async function queryInChunks(callback, from, to) {
   let start = from;
@@ -123,118 +116,68 @@ async function queryInChunks(callback, from, to) {
    MAIN
 ----------------------------------------------------------- */
 
-// GLOBAL COUNTERS
-let totalFulfilled = 0;
-let totalCancelled = 0;
+let totalActive = 0;
 
 async function main() {
   console.log("🚀 On-chain Seaport Sync başladı...\n");
 
   await initProvider();
-  console.log("🔗 İstifadə olunan RPC:", provider.connection.url);
+  console.log("🔗 İstifadə olunan RPC:", provider.connection?.url || provider.connection);
 
-  seaportContractPrimary = new ethers.Contract(SEAPORT_CONTRACT_ADDRESS, seaportABI, provider);
-  seaportContractAlt     = new ethers.Contract(SEAPORT_CONTRACT_ADDRESS, altABI, provider);
+  seaportContract = new ethers.Contract(SEAPORT_CONTRACT_ADDRESS, seaportABI, provider);
 
   const latestBlock = await provider.getBlockNumber();
   console.log(`🔎 Blok aralığı: ${FROM_BLOCK} → ${latestBlock}\n`);
 
   /* -----------------------------------------------------------
-     PRIMARY ABI — OrderFulfilled
+     1) OrderValidated — ACTIVE LISTINGS
   ----------------------------------------------------------- */
   await queryInChunks(async (start, end) => {
-    const filter = seaportContractPrimary.filters.OrderFulfilled();
-    const events = await seaportContractPrimary.queryFilter(filter, start, end);
+    const filter = seaportContract.filters.OrderValidated();
+    const events = await seaportContract.queryFilter(filter, start, end);
+
+    if (events.length) console.log(`ℹ️ Found ${events.length} OrderValidated events in ${start}-${end}`);
 
     for (const ev of events) {
-      const args = ev.args || {};
-      const payload = {
-        tokenId: null,
-        price: null,
-        sellerAddress: args.offerer?.toLowerCase() || null,
-        buyerAddress: args.fulfiller?.toLowerCase() || null,
-        seaportOrder: { orderHash: args.orderHash },
-        orderHash: args.orderHash,
-        image: null,
-        nftContract: NFT_CONTRACT_ADDRESS,
-        marketplaceContract: SEAPORT_CONTRACT_ADDRESS,
-        status: "fulfilled",
-        onChainBlock: ev.blockNumber
-      };
+      try {
+        const args = ev.args || {};
+        const orderHash = args.orderHash;
+        const offerer = args.offerer?.toLowerCase();
 
-      if (await postOrderEvent(payload)) {
-        totalFulfilled++;
-        console.log(`✅ Primary Fulfilled: ${args.orderHash}`);
-      }
-    }
-  }, FROM_BLOCK, latestBlock);
+        const payload = {
+          tokenId: null,
+          price: null,
+          sellerAddress: offerer || null,
+          buyerAddress: null,
+          seaportOrder: { orderHash: orderHash },
+          orderHash: orderHash,
+          image: null,
+          nftContract: NFT_CONTRACT_ADDRESS,
+          marketplaceContract: SEAPORT_CONTRACT_ADDRESS,
+          status: "active",
+          onChainBlock: ev.blockNumber
+        };
 
-  /* -----------------------------------------------------------
-     ALT ABI — OrderFulfilled
-  ----------------------------------------------------------- */
-  await queryInChunks(async (start, end) => {
-    const filter = seaportContractAlt.filters.OrderFulfilled();
-    const events = await seaportContractAlt.queryFilter(filter, start, end);
-
-    for (const ev of events) {
-      const args = ev.args || {};
-      const payload = {
-        tokenId: args.tokenIds ? args.tokenIds[0]?.toString() : null,
-        price: args.amount ? ethers.utils.formatEther(args.amount) : null,
-        sellerAddress: args.offerer?.toLowerCase() || null,
-        buyerAddress: args.fulfiller?.toLowerCase() || null,
-        seaportOrder: { orderHash: args.orderHash },
-        orderHash: args.orderHash,
-        image: null,
-        nftContract: NFT_CONTRACT_ADDRESS,
-        marketplaceContract: SEAPORT_CONTRACT_ADDRESS,
-        status: "fulfilled",
-        onChainBlock: ev.blockNumber
-      };
-
-      if (await postOrderEvent(payload)) {
-        totalFulfilled++;
-        console.log(`✅ Alt Fulfilled: ${args.orderHash}`);
-      }
-    }
-  }, FROM_BLOCK, latestBlock);
-
-  /* -----------------------------------------------------------
-     Cancelled Events
-  ----------------------------------------------------------- */
-  await queryInChunks(async (start, end) => {
-    const filter = seaportContractPrimary.filters.OrderCancelled();
-    const events = await seaportContractPrimary.queryFilter(filter, start, end);
-
-    for (const ev of events) {
-      const args = ev.args || {};
-      const payload = {
-        tokenId: null,
-        price: null,
-        sellerAddress: args.offerer?.toLowerCase() || null,
-        seaportOrder: { orderHash: args.orderHash },
-        orderHash: args.orderHash,
-        nftContract: NFT_CONTRACT_ADDRESS,
-        marketplaceContract: SEAPORT_CONTRACT_ADDRESS,
-        status: "cancelled",
-        onChainBlock: ev.blockNumber
-      };
-
-      if (await postOrderEvent(payload)) {
-        totalCancelled++;
-        console.log(`🗑 Cancelled: ${args.orderHash}`);
+        if (await postOrderEvent(payload)) {
+          totalActive++;
+          console.log(`🟢 Active listing saved: ${orderHash}`);
+        } else {
+          console.log(`⚠ Failed to save active listing: ${orderHash}`);
+        }
+      } catch (e) {
+        console.log("⚠️ Error handling OrderValidated event:", e.message);
       }
     }
   }, FROM_BLOCK, latestBlock);
 
   console.log("\n🎉 On-chain Seaport Sync tamamlandı!");
-  console.log(`💰 Sync edilmiş Fulfilled NFT-lər: ${totalFulfilled}`);
-  console.log(`🗑 Sync edilmiş Cancelled NFT-lər: ${totalCancelled}`);
+  console.log(`🟢 Sync edilmiş Active (OrderValidated) : ${totalActive}`);
 }
 
 /* -----------------------------------------------------------
    RUN
 ----------------------------------------------------------- */
+
 main().catch(err => {
   console.error("💀 Fatal:", err);
   process.exit(1);
